@@ -10,3 +10,7 @@ coverage/
 .vercel
 __pycache__/
 .venv/
+
+*.db*
+__pycache__/
+.venv/
