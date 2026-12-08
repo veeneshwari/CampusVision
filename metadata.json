@@ -1,0 +1,6 @@
+{
+  "name": "Visioncampus",
+  "description": "Integrated 8-role campus operations platform with 6 connected modules, geo-fenced QR passes, and machine learning predictive analytics.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
