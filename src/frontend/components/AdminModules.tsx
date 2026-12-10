@@ -18,6 +18,7 @@ interface UsersDeptsProps {
   users: UserProfile[];
   departments: Department[];
   onRefresh: () => void;
+  onUsersChange?: React.Dispatch<React.SetStateAction<UserProfile[]>>;
 }
 
 export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
@@ -25,6 +26,7 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
   users,
   departments,
   onRefresh,
+  onUsersChange,
 }) => {
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -36,6 +38,15 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
   const [rollId, setRollId] = useState('');
   const [designation, setDesignation] = useState('B.Tech Semester 5');
   const [msg, setMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
+  const [creatingDept, setCreatingDept] = useState(false);
+
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDept, setEditDept] = useState('');
+  const [editDesignation, setEditDesignation] = useState('');
 
   const [deptCode, setDeptCode] = useState('');
   const [deptName, setDeptName] = useState('');
@@ -58,9 +69,12 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingUser) return;
     setMsg(null);
+    setErrMsg(null);
+    setCreatingUser(true);
     try {
-      await apiFetch('/api/users', {
+      const res = await apiFetch<{ id: number; user?: UserProfile }>('/api/users', {
         method: 'POST',
         body: JSON.stringify({
           name,
@@ -72,51 +86,133 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
           semester_or_designation: designation,
         }),
       });
+      if (res.user && onUsersChange) {
+        onUsersChange((prev) => [...prev, res.user!]);
+      }
       setName('');
       setEmail('');
       setRollId('');
-      setMsg('User account created and hashed securely.');
+      setMsg('User account created immediately and added to the directory.');
       onRefresh();
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Failed to create user');
+      setErrMsg(err instanceof Error ? err.message : 'Failed to create user');
+    } finally {
+      setCreatingUser(false);
     }
   };
 
   const handleToggleUserStatus = async (u: UserProfile) => {
     const nextStatus = u.status === 'active' ? 'inactive' : 'active';
-    await apiFetch(`/api/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    onRefresh();
+    setErrMsg(null);
+    setMsg(null);
+    setUpdatingUserId(u.id);
+    try {
+      const res = await apiFetch<{ ok: boolean; user?: UserProfile }>(`/api/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (res.user && onUsersChange) {
+        onUsersChange((prev) => prev.map((item) => (item.id === u.id ? res.user! : item)));
+      }
+      setMsg(`${u.name} is now ${nextStatus}.`);
+      onRefresh();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to update status');
+    } finally {
+      setUpdatingUserId(null);
+    }
   };
 
   const handleRoleChange = async (u: UserProfile, newRole: UserRole) => {
-    await apiFetch(`/api/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ role: newRole }),
-    });
-    onRefresh();
+    setErrMsg(null);
+    setMsg(null);
+    setUpdatingUserId(u.id);
+    try {
+      const res = await apiFetch<{ ok: boolean; user?: UserProfile }>(`/api/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role: newRole }),
+      });
+      if (res.user && onUsersChange) {
+        onUsersChange((prev) => prev.map((item) => (item.id === u.id ? res.user! : item)));
+      }
+      setMsg(`Updated role for ${u.name} to ${ROLE_LABELS[newRole]}.`);
+      onRefresh();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to update user role');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const startEditUser = (u: UserProfile) => {
+    setEditingUserId(u.id);
+    setEditName(u.name);
+    setEditDept(u.department);
+    setEditDesignation(u.semester_or_designation);
+  };
+
+  const handleSaveUserEdit = async (u: UserProfile) => {
+    setErrMsg(null);
+    setMsg(null);
+    setUpdatingUserId(u.id);
+    try {
+      const res = await apiFetch<{ ok: boolean; user?: UserProfile }>(`/api/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName.trim() || u.name,
+          department: editDept.trim() || u.department,
+          semester_or_designation: editDesignation.trim() || u.semester_or_designation,
+        }),
+      });
+      if (res.user && onUsersChange) {
+        onUsersChange((prev) => prev.map((item) => (item.id === u.id ? res.user! : item)));
+      }
+      setEditingUserId(null);
+      setMsg(`Saved changes for ${editName.trim() || u.name}.`);
+      onRefresh();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to save user changes');
+    } finally {
+      setUpdatingUserId(null);
+    }
   };
 
   const handleAssignHod = async (deptId: number, hodUserId: string) => {
-    await apiFetch(`/api/departments/${deptId}/hod`, {
-      method: 'PATCH',
-      body: JSON.stringify({ hod_user_id: hodUserId ? Number(hodUserId) : null }),
-    });
-    onRefresh();
+    setErrMsg(null);
+    setMsg(null);
+    try {
+      await apiFetch(`/api/departments/${deptId}/hod`, {
+        method: 'PATCH',
+        body: JSON.stringify({ hod_user_id: hodUserId ? Number(hodUserId) : null }),
+      });
+      setMsg('Department HOD assignment updated.');
+      onRefresh();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to assign HOD');
+    }
   };
 
   const handleCreateDept = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/api/departments', {
-      method: 'POST',
-      body: JSON.stringify({ code: deptCode, name: deptName, building: deptBuilding }),
-    });
-    setDeptCode('');
-    setDeptName('');
-    setDeptBuilding('');
-    onRefresh();
+    if (creatingDept) return;
+    setErrMsg(null);
+    setMsg(null);
+    setCreatingDept(true);
+    try {
+      await apiFetch('/api/departments', {
+        method: 'POST',
+        body: JSON.stringify({ code: deptCode, name: deptName, building: deptBuilding }),
+      });
+      setDeptCode('');
+      setDeptName('');
+      setDeptBuilding('');
+      setMsg('Academic department added.');
+      onRefresh();
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Failed to add department');
+    } finally {
+      setCreatingDept(false);
+    }
   };
 
   const hodCandidates = users.filter((u) => u.role === 'hod' || u.role === 'faculty');
@@ -126,6 +222,11 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
       {msg && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium rounded-lg">
           {msg}
+        </div>
+      )}
+      {errMsg && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-medium rounded-lg">
+          {errMsg}
         </div>
       )}
 
@@ -214,9 +315,10 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
             />
             <button
               type="submit"
-              className="px-4 py-2 bg-[#1E3A8A] hover:bg-[#172554] text-white font-semibold rounded-lg"
+              disabled={creatingDept}
+              className="px-4 py-2 bg-[#1E3A8A] hover:bg-[#172554] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer"
             >
-              Add Department
+              {creatingDept ? 'Adding...' : 'Add Department'}
             </button>
           </form>
         )}
@@ -291,9 +393,10 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
             />
             <button
               type="submit"
-              className="px-4 py-2 bg-[#1E3A8A] hover:bg-[#172554] text-white font-semibold rounded-lg"
+              disabled={creatingUser}
+              className="px-4 py-2 bg-[#1E3A8A] hover:bg-[#172554] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer"
             >
-              Create Account
+              {creatingUser ? 'Creating...' : 'Create Account'}
             </button>
           </div>
         </form>
@@ -341,51 +444,117 @@ export const UsersDepartmentsModule: React.FC<UsersDeptsProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-blue-100">
-              {filteredUsers.map((u) => (
-                <tr key={u.id} className="hover:bg-blue-50/40">
-                  <td className="py-2.5 px-3">
-                    <div className="font-medium text-slate-900">{u.name}</div>
-                    <div className="text-[11px] font-mono text-slate-500">{u.email}</div>
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-slate-700">{u.roll_or_emp_id}</td>
-                  <td className="py-2.5 px-3 text-slate-700">{u.department}</td>
-                  <td className="py-2.5 px-3">
-                    {isSuperAdmin && u.id !== currentUser.id ? (
-                      <select
-                        value={u.role}
-                        onChange={(e) => void handleRoleChange(u, e.target.value as UserRole)}
-                        className="px-2 py-1 border border-blue-200 rounded bg-white text-xs"
-                      >
-                        {(Object.keys(ROLE_LABELS) as UserRole[]).map((r) => (
-                          <option key={r} value={r}>
-                            {ROLE_LABELS[r]}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="text-slate-700">{ROLE_LABELS[u.role]}</span>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span className={u.status === 'active' ? 'text-emerald-700 font-medium' : 'text-red-600 font-medium'}>
-                      {u.status === 'active' ? 'Active' : 'Deactivated'}
-                    </span>
-                  </td>
-                  {canManageUsers && (
-                    <td className="py-2.5 px-3 text-right">
-                      {u.id !== currentUser.id && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleUserStatus(u)}
-                          className="text-xs font-medium text-[#1E3A8A] hover:underline"
-                        >
-                          {u.status === 'active' ? 'Deactivate' : 'Activate'}
-                        </button>
+              {filteredUsers.map((u) => {
+                const isEditing = editingUserId === u.id;
+                const isBusy = updatingUserId === u.id;
+                return (
+                  <tr key={u.id} className="hover:bg-blue-50/40">
+                    <td className="py-2.5 px-3">
+                      {isEditing ? (
+                        <div className="space-y-1">
+                          <input
+                            type="text"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            className="w-full px-2 py-1 border border-blue-300 rounded bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={editDesignation}
+                            onChange={(e) => setEditDesignation(e.target.value)}
+                            placeholder="Semester / Designation"
+                            className="w-full px-2 py-1 border border-blue-200 rounded bg-white text-[11px]"
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <div className="font-medium text-slate-900">{u.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500">{u.email}</div>
+                        </>
                       )}
                     </td>
-                  )}
-                </tr>
-              ))}
+                    <td className="py-2.5 px-3 font-mono text-slate-700">{u.roll_or_emp_id}</td>
+                    <td className="py-2.5 px-3 text-slate-700">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editDept}
+                          onChange={(e) => setEditDept(e.target.value)}
+                          className="w-24 px-2 py-1 border border-blue-300 rounded bg-white text-xs"
+                        />
+                      ) : (
+                        u.department
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {isSuperAdmin && u.id !== currentUser.id ? (
+                        <select
+                          value={u.role}
+                          disabled={isBusy}
+                          onChange={(e) => void handleRoleChange(u, e.target.value as UserRole)}
+                          className="px-2 py-1 border border-blue-200 rounded bg-white text-xs"
+                        >
+                          {(Object.keys(ROLE_LABELS) as UserRole[]).map((r) => (
+                            <option key={r} value={r}>
+                              {ROLE_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-slate-700">{ROLE_LABELS[u.role]}</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className={u.status === 'active' ? 'text-emerald-700 font-medium' : 'text-red-600 font-medium'}>
+                        {u.status === 'active' ? 'Active' : 'Deactivated'}
+                      </span>
+                    </td>
+                    {canManageUsers && (
+                      <td className="py-2.5 px-3 text-right space-x-2 whitespace-nowrap">
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleSaveUserEdit(u)}
+                              className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              {isBusy ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingUserId(null)}
+                              className="text-xs text-slate-500 hover:underline cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditUser(u)}
+                              className="text-xs font-medium text-slate-700 hover:text-[#1E3A8A] hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            {u.id !== currentUser.id && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleUserStatus(u)}
+                                className="text-xs font-medium text-[#1E3A8A] hover:underline cursor-pointer"
+                              >
+                                {isBusy ? 'Updating...' : u.status === 'active' ? 'Deactivate' : 'Activate'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
