@@ -32,6 +32,19 @@ interface AuthedRequest extends Request {
   user?: JwtPayload;
 }
 
+const qrDataUrlCache = new Map<string, string>();
+async function getCachedQrDataUrl(text: string, width = 160): Promise<string> {
+  const key = `${width}:${text}`;
+  const cached = qrDataUrlCache.get(key);
+  if (cached) return cached;
+  const url = await QRCode.toDataURL(text, { width, margin: 1 });
+  if (qrDataUrlCache.size > 400) {
+    qrDataUrlCache.clear();
+  }
+  qrDataUrlCache.set(key, url);
+  return url;
+}
+
 function logAudit(
   actor: JwtPayload | null,
   action: string,
@@ -276,6 +289,377 @@ export function createApiRouter() {
     });
   });
 
+  // Single batched workspace synchronization endpoint (eliminates 22 parallel round-trips on Vercel & local)
+  router.get('/workspace/bootstrap', requireAuth, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const role = user.role;
+    const dept = user.department;
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const settings = getAppSettingsMap();
+
+    const totalStudents = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'student' AND status = 'active'").get() as { c: number }).c;
+    const totalStaff = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role != 'student' AND status = 'active'").get() as { c: number }).c;
+    const totalDepts = (db.prepare('SELECT COUNT(*) as c FROM departments').get() as { c: number }).c;
+    const activePasses = (db.prepare("SELECT COUNT(*) as c FROM gate_passes WHERE status IN ('Pending', 'Approved', 'Exited', 'Late Return')").get() as { c: number }).c;
+    const openComplaints = (db.prepare("SELECT COUNT(*) as c FROM complaints WHERE status IN ('Open', 'Assigned', 'In Progress')").get() as { c: number }).c;
+    const todayLatecomers = (db.prepare('SELECT COUNT(*) as c FROM latecomers WHERE date = ?').get(todayDate) as { c: number }).c;
+    const upcomingEvents = (db.prepare("SELECT COUNT(*) as c FROM events WHERE status IN ('Approved', 'Pending HOD', 'Pending Admin')").get() as { c: number }).c;
+    const pendingBookings = (db.prepare("SELECT COUNT(*) as c FROM hall_bookings WHERE status IN ('Pending', 'HOD Approved')").get() as { c: number }).c;
+
+    const notifications = db
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE target_user_id = ? OR target_role = ? OR target_role = 'all'
+         ORDER BY id DESC LIMIT 18`
+      )
+      .all(user.id, role);
+
+    const users =
+      role === 'hod' || role === 'faculty'
+        ? db
+            .prepare(
+              `SELECT id, name, email, role, department, roll_or_emp_id, phone, semester_or_designation, attendance_pct, gpa, status, created_at
+               FROM users WHERE department = ? OR role IN ('campus_admin', 'super_admin') ORDER BY id ASC`
+            )
+            .all(dept)
+        : role === 'student'
+        ? db
+            .prepare(
+              `SELECT id, name, email, role, department, roll_or_emp_id, phone, semester_or_designation, attendance_pct, gpa, status, created_at
+               FROM users WHERE id = ?`
+            )
+            .all(user.id)
+        : db
+            .prepare(
+              `SELECT id, name, email, role, department, roll_or_emp_id, phone, semester_or_designation, attendance_pct, gpa, status, created_at
+               FROM users ORDER BY id ASC`
+            )
+            .all();
+
+    const departments = db
+      .prepare(
+        `SELECT d.*, u.name as hod_name
+         FROM departments d
+         LEFT JOIN users u ON d.hod_user_id = u.id
+         ORDER BY d.code ASC`
+      )
+      .all();
+
+    const lateRows =
+      role === 'hod'
+        ? db
+            .prepare(
+              `SELECT l.*, COALESCE(u.attendance_pct, 82) as attendance_pct
+               FROM latecomers l LEFT JOIN users u ON l.user_id = u.id
+               WHERE l.department = ? ORDER BY l.date DESC, l.id DESC`
+            )
+            .all(dept)
+        : role === 'student'
+        ? db
+            .prepare(
+              `SELECT l.*, COALESCE(u.attendance_pct, 85) as attendance_pct
+               FROM latecomers l LEFT JOIN users u ON l.user_id = u.id
+               WHERE l.user_id = ? ORDER BY l.date DESC, l.id DESC`
+            )
+            .all(user.id)
+        : db
+            .prepare(
+              `SELECT l.*, COALESCE(u.attendance_pct, 82) as attendance_pct
+               FROM latecomers l LEFT JOIN users u ON l.user_id = u.id
+               ORDER BY l.date DESC, l.id DESC`
+            )
+            .all();
+
+    const latecomers = (lateRows as Array<Record<string, unknown>>).map((r) => {
+      const pred = predictLatecomerRisk({
+        priorLateCount: Number(r.repeat_count || 1),
+        avgMinutesLate: Number(r.minutes_late || 15),
+        morningFlag: 1,
+        commuteKm: 11,
+        attendancePct: Number(r.attendance_pct || 82),
+        idHoldCount: Number(r.id_card_collected || 0),
+      });
+      return { ...r, ml_risk_score: pred.probability, ml_risk_tier: pred.riskTier };
+    });
+
+    const classrooms = db.prepare('SELECT * FROM classrooms ORDER BY building ASC, room_code ASC').all();
+
+    const bookings =
+      role === 'faculty' || role === 'event_coordinator'
+        ? db.prepare('SELECT * FROM hall_bookings WHERE requested_by_id = ? OR department = ? ORDER BY id DESC').all(user.id, dept)
+        : role === 'hod'
+        ? db.prepare('SELECT * FROM hall_bookings WHERE department = ? ORDER BY id DESC').all(dept)
+        : db.prepare('SELECT * FROM hall_bookings ORDER BY id DESC').all();
+
+    const gpRows =
+      role === 'student'
+        ? db
+            .prepare(
+              `SELECT g.*, u.roll_or_emp_id FROM gate_passes g
+               LEFT JOIN users u ON g.user_id = u.id
+               WHERE g.user_id = ? ORDER BY g.id DESC`
+            )
+            .all(user.id)
+        : role === 'hod'
+        ? db
+            .prepare(
+              `SELECT g.*, u.roll_or_emp_id FROM gate_passes g
+               LEFT JOIN users u ON g.user_id = u.id
+               WHERE g.department = ? ORDER BY g.id DESC`
+            )
+            .all(dept)
+        : db
+            .prepare(
+              `SELECT g.*, u.roll_or_emp_id FROM gate_passes g
+               LEFT JOIN users u ON g.user_id = u.id
+               ORDER BY g.id DESC`
+            )
+            .all();
+
+    const gatePasses = await Promise.all(
+      (gpRows as Array<Record<string, unknown>>).map(async (r) => ({
+        ...r,
+        qr_data_url: await getCachedQrDataUrl(
+          JSON.stringify({
+            type: 'VISIONCAMPUS_GATE_PASS',
+            token: r.qr_token,
+            student: r.student_name,
+            dept: r.department,
+          }),
+          180
+        ),
+      }))
+    );
+
+    const evRows = db
+      .prepare(
+        `SELECT e.*,
+          (SELECT COUNT(*) FROM event_registrations r WHERE r.event_id = e.id) as registered_count,
+          (SELECT COUNT(*) FROM event_registrations r WHERE r.event_id = e.id AND r.checked_in = 1) as checked_in_count
+         FROM events e ORDER BY e.event_date ASC, e.id DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const events = await Promise.all(
+      evRows.map(async (ev) => {
+        const forecast = predictEventTurnout(String(ev.category), Number(ev.max_participants), String(ev.event_date));
+        return {
+          ...ev,
+          ml_predicted_turnout: forecast.predictedAttendance,
+          attendance_qr_url: await getCachedQrDataUrl(
+            JSON.stringify({ type: 'VISIONCAMPUS_EVENT_CHECKIN', eventId: ev.id, secret: ev.attendance_qr_secret }),
+            170
+          ),
+        };
+      })
+    );
+
+    const regRows =
+      role === 'student'
+        ? db
+            .prepare(
+              `SELECT r.*, e.title as event_title, e.event_date, e.venue_room
+               FROM event_registrations r
+               JOIN events e ON r.event_id = e.id
+               WHERE r.user_id = ? ORDER BY r.id DESC`
+            )
+            .all(user.id)
+        : db
+            .prepare(
+              `SELECT r.*, e.title as event_title, e.event_date, e.venue_room
+               FROM event_registrations r
+               JOIN events e ON r.event_id = e.id
+               ORDER BY r.id DESC`
+            )
+            .all();
+
+    const registrations = await Promise.all(
+      (regRows as Array<Record<string, unknown>>).map(async (r) => ({
+        ...r,
+        qr_data_url: await getCachedQrDataUrl(
+          JSON.stringify({
+            type: 'VISIONCAMPUS_EVENT_PASS',
+            regCode: r.registration_qr,
+            participant: r.participant_name,
+            eventId: r.event_id,
+          }),
+          160
+        ),
+      }))
+    );
+
+    const compRows =
+      role === 'maintenance'
+        ? db.prepare('SELECT * FROM complaints WHERE assigned_to_id = ? OR status = ? ORDER BY id DESC').all(user.id, 'Open')
+        : role === 'student'
+        ? db.prepare('SELECT * FROM complaints WHERE reporter_id = ? ORDER BY id DESC').all(user.id)
+        : role === 'hod'
+        ? db.prepare('SELECT * FROM complaints WHERE department = ? ORDER BY id DESC').all(dept)
+        : db.prepare('SELECT * FROM complaints ORDER BY id DESC').all();
+
+    const complaints = (compRows as Array<Record<string, unknown>>).map((c) => {
+      const triage = predictComplaintTriage(String(c.title), String(c.description), String(c.category), String(c.location_room));
+      return { ...c, ml_est_hours: triage.estimatedHours };
+    });
+
+    const canteenMenu = db.prepare('SELECT * FROM canteen_menu ORDER BY category ASC, name ASC').all();
+    const rawOrders =
+      role === 'super_admin' || role === 'campus_admin'
+        ? (db.prepare('SELECT * FROM canteen_orders ORDER BY id DESC LIMIT 50').all() as Array<Record<string, unknown>>)
+        : (db.prepare('SELECT * FROM canteen_orders WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(user.id) as Array<Record<string, unknown>>);
+    const canteenOrders = rawOrders.map((r) => {
+      let items = [];
+      try {
+        items = JSON.parse(String(r.items_json || '[]'));
+      } catch {
+        items = [];
+      }
+      const { items_json: _omit, ...rest } = r;
+      return { ...rest, items };
+    });
+
+    const feedbackEntries =
+      role === 'super_admin' || role === 'campus_admin'
+        ? db.prepare('SELECT * FROM feedback_entries ORDER BY id DESC').all()
+        : role === 'hod' || role === 'faculty'
+        ? db.prepare('SELECT * FROM feedback_entries WHERE department = ? OR user_id = ? ORDER BY id DESC').all(dept, user.id)
+        : db.prepare('SELECT * FROM feedback_entries WHERE user_id = ? ORDER BY id DESC').all(user.id);
+
+    const calendarDays = db.prepare('SELECT * FROM academic_calendar_days ORDER BY event_date ASC, id ASC').all();
+
+    const canHallTickets = ['super_admin', 'campus_admin', 'hod', 'faculty', 'student', 'security'].includes(role);
+    const htRows = canHallTickets
+      ? role === 'student'
+        ? (db.prepare('SELECT * FROM hall_tickets WHERE user_id = ? ORDER BY id DESC').all(user.id) as Array<Record<string, unknown>>)
+        : role === 'hod' || role === 'faculty'
+        ? (db.prepare('SELECT * FROM hall_tickets WHERE department = ? ORDER BY id DESC').all(dept) as Array<Record<string, unknown>>)
+        : (db.prepare('SELECT * FROM hall_tickets ORDER BY id DESC').all() as Array<Record<string, unknown>>)
+      : [];
+
+    const hallTickets = await Promise.all(
+      htRows.map(async (r) => {
+        let subjects = [];
+        try {
+          subjects = JSON.parse(String(r.subjects_json || '[]'));
+        } catch {
+          subjects = [];
+        }
+        const qr_data_url = await getCachedQrDataUrl(String(r.qr_token), 160);
+        const { subjects_json: _omit, ...rest } = r;
+        return { ...rest, subjects, qr_data_url };
+      })
+    );
+
+    const canAcademicServices = ['super_admin', 'campus_admin', 'hod', 'faculty', 'student'].includes(role);
+    const libraryBooks = canAcademicServices ? db.prepare('SELECT * FROM library_books ORDER BY title ASC').all() : [];
+    const libraryIssues = canAcademicServices
+      ? (role === 'student'
+          ? (db.prepare('SELECT * FROM library_issues WHERE user_id = ? ORDER BY id DESC').all(user.id) as Array<Record<string, unknown>>)
+          : (db.prepare('SELECT * FROM library_issues ORDER BY id DESC').all() as Array<Record<string, unknown>>)
+        ).map((row) => ({
+          ...row,
+          status: row.status === 'Issued' && String(row.due_date) < todayDate ? 'Overdue' : row.status,
+        }))
+      : [];
+
+    const examResults = canAcademicServices
+      ? role === 'student'
+        ? db.prepare('SELECT * FROM exam_results WHERE user_id = ? ORDER BY semester DESC, subject_code ASC').all(user.id)
+        : role === 'hod' || role === 'faculty'
+        ? db.prepare('SELECT * FROM exam_results WHERE department = ? ORDER BY semester DESC, student_name ASC, subject_code ASC').all(dept)
+        : db.prepare('SELECT * FROM exam_results ORDER BY semester DESC, student_name ASC, subject_code ASC').all()
+      : [];
+
+    const fees = canAcademicServices
+      ? role === 'student'
+        ? db.prepare('SELECT * FROM fee_records WHERE user_id = ? ORDER BY status ASC, due_date ASC').all(user.id)
+        : role === 'hod' || role === 'faculty'
+        ? db.prepare('SELECT * FROM fee_records WHERE department = ? ORDER BY status ASC, due_date ASC').all(dept)
+        : db.prepare('SELECT * FROM fee_records ORDER BY status ASC, due_date ASC').all()
+      : [];
+
+    const placement = canAcademicServices
+      ? (() => {
+          const isStudent = role === 'student';
+          const drives = db.prepare('SELECT * FROM placement_drives ORDER BY drive_date ASC').all();
+          const applications = isStudent
+            ? db.prepare('SELECT * FROM placement_applications WHERE user_id = ? ORDER BY id DESC').all(user.id)
+            : db.prepare('SELECT * FROM placement_applications ORDER BY id DESC').all();
+          const tasks = db.prepare('SELECT * FROM training_tasks ORDER BY due_date ASC').all();
+          const submissions = isStudent
+            ? db.prepare('SELECT * FROM training_submissions WHERE user_id = ? ORDER BY id DESC').all(user.id)
+            : db.prepare('SELECT * FROM training_submissions ORDER BY id DESC').all();
+          const rawQ = db.prepare('SELECT * FROM aptitude_questions ORDER BY id ASC').all() as Array<Record<string, unknown>>;
+          const questions = rawQ.map((q) => {
+            let options: string[] = [];
+            try {
+              options = JSON.parse(String(q.options_json || '[]'));
+            } catch {
+              options = [];
+            }
+            return {
+              id: q.id,
+              topic: q.topic,
+              difficulty: q.difficulty,
+              question_text: q.question_text,
+              options,
+              ...(isStudent ? {} : { correct_index: q.correct_index, explanation: q.explanation }),
+            };
+          });
+          const attempts = isStudent
+            ? db.prepare('SELECT * FROM mock_test_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(user.id)
+            : db.prepare('SELECT * FROM mock_test_attempts ORDER BY id DESC LIMIT 40').all();
+          return { drives, applications, tasks, submissions, questions, attempts };
+        })()
+      : { drives: [], applications: [], tasks: [], submissions: [], questions: [], attempts: [] };
+
+    const syllabusUnits = canAcademicServices
+      ? role === 'student' || role === 'hod' || role === 'faculty'
+        ? db.prepare('SELECT * FROM syllabus_units WHERE department = ? ORDER BY subject_code ASC, unit_number ASC').all(dept)
+        : db.prepare('SELECT * FROM syllabus_units ORDER BY department ASC, subject_code ASC, unit_number ASC').all()
+      : [];
+
+    const auditLogs = ['super_admin', 'campus_admin', 'hod'].includes(role)
+      ? db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all()
+      : [];
+
+    res.json({
+      stats: {
+        totalStudents,
+        totalStaff,
+        totalDepts,
+        activePasses,
+        openComplaints,
+        todayLatecomers,
+        upcomingEvents,
+        pendingBookings,
+      },
+      settings,
+      notifications,
+      users,
+      departments,
+      latecomers,
+      classrooms,
+      bookings,
+      gatePasses,
+      events,
+      registrations,
+      complaints,
+      canteenMenu,
+      canteenOrders,
+      feedbackEntries,
+      calendarDays,
+      hallTickets,
+      libraryBooks,
+      libraryIssues,
+      examResults,
+      fees,
+      placement,
+      syllabusUnits,
+      auditLogs,
+    });
+  });
+
   router.post('/notifications/:id/read', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: true });
@@ -349,8 +733,15 @@ export function createApiRouter() {
           Number(gpa ?? 8.2),
           new Date().toISOString()
         );
-      logAudit(req.user!, 'CREATE_USER', 'Users', String(result.lastInsertRowid), `Created ${role} account for ${email}`);
-      res.status(201).json({ id: Number(result.lastInsertRowid) });
+      const newId = Number(result.lastInsertRowid);
+      const createdUser = db
+        .prepare(
+          `SELECT id, name, email, role, department, roll_or_emp_id, phone, semester_or_designation, attendance_pct, gpa, status, created_at
+           FROM users WHERE id = ?`
+        )
+        .get(newId);
+      logAudit(req.user!, 'CREATE_USER', 'Users', String(newId), `Created ${role} account for ${email}`);
+      res.status(201).json({ id: newId, user: createdUser });
     } catch {
       res.status(409).json({ error: 'An account with this email already exists' });
     }
@@ -358,25 +749,45 @@ export function createApiRouter() {
 
   router.patch('/users/:id', requireAuth, requireRoles(['super_admin', 'campus_admin']), (req: AuthedRequest, res) => {
     const id = Number(req.params.id);
-    const { role, department, status, semester_or_designation } = req.body as Record<string, string>;
-    const existing = db.prepare('SELECT id, role, department, status, semester_or_designation FROM users WHERE id = ?').get(id) as
-      | { id: number; role: string; department: string; status: string; semester_or_designation: string }
+    const { name, role, department, status, semester_or_designation, roll_or_emp_id, phone } = req.body as Record<string, string>;
+    const existing = db
+      .prepare('SELECT id, name, role, department, status, semester_or_designation, roll_or_emp_id, phone FROM users WHERE id = ?')
+      .get(id) as
+      | {
+          id: number;
+          name: string;
+          role: string;
+          department: string;
+          status: string;
+          semester_or_designation: string;
+          roll_or_emp_id: string;
+          phone: string;
+        }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
     db.prepare(
-      `UPDATE users SET role = ?, department = ?, status = ?, semester_or_designation = ? WHERE id = ?`
+      `UPDATE users SET name = ?, role = ?, department = ?, status = ?, semester_or_designation = ?, roll_or_emp_id = ?, phone = ? WHERE id = ?`
     ).run(
+      name ? String(name).trim() : existing.name,
       role || existing.role,
-      department || existing.department,
+      department ? String(department).trim() : existing.department,
       status || existing.status,
-      semester_or_designation || existing.semester_or_designation,
+      semester_or_designation ? String(semester_or_designation).trim() : existing.semester_or_designation,
+      roll_or_emp_id ? String(roll_or_emp_id).trim() : existing.roll_or_emp_id,
+      phone ? String(phone).trim() : existing.phone,
       id
     );
+    const updatedUser = db
+      .prepare(
+        `SELECT id, name, email, role, department, roll_or_emp_id, phone, semester_or_designation, attendance_pct, gpa, status, created_at
+         FROM users WHERE id = ?`
+      )
+      .get(id);
     logAudit(req.user!, 'UPDATE_USER', 'Users', String(id), `Updated role=${role || existing.role}, status=${status || existing.status}`);
-    res.json({ ok: true });
+    res.json({ ok: true, user: updatedUser });
   });
 
   router.get('/departments', requireAuth, (_req, res) => {
@@ -747,14 +1158,14 @@ export function createApiRouter() {
 
     const enriched = await Promise.all(
       (rows as Array<Record<string, unknown>>).map(async (r) => {
-        const qrDataUrl = await QRCode.toDataURL(
+        const qrDataUrl = await getCachedQrDataUrl(
           JSON.stringify({
             type: 'VISIONCAMPUS_GATE_PASS',
             token: r.qr_token,
             student: r.student_name,
             dept: r.department,
           }),
-          { width: 180, margin: 1 }
+          180
         );
         return { ...r, qr_data_url: qrDataUrl };
       })
@@ -946,9 +1357,9 @@ export function createApiRouter() {
           Number(ev.max_participants),
           String(ev.event_date)
         );
-        const attendanceQrUrl = await QRCode.toDataURL(
+        const attendanceQrUrl = await getCachedQrDataUrl(
           JSON.stringify({ type: 'VISIONCAMPUS_EVENT_CHECKIN', eventId: ev.id, secret: ev.attendance_qr_secret }),
-          { width: 170, margin: 1 }
+          170
         );
         return {
           ...ev,
@@ -1057,14 +1468,14 @@ export function createApiRouter() {
 
     const enriched = await Promise.all(
       (rows as Array<Record<string, unknown>>).map(async (r) => {
-        const qrDataUrl = await QRCode.toDataURL(
+        const qrDataUrl = await getCachedQrDataUrl(
           JSON.stringify({
             type: 'VISIONCAMPUS_EVENT_PASS',
             regCode: r.registration_qr,
             participant: r.participant_name,
             eventId: r.event_id,
           }),
-          { width: 160, margin: 1 }
+          160
         );
         return { ...r, qr_data_url: qrDataUrl };
       })
@@ -1513,7 +1924,7 @@ export function createApiRouter() {
           } catch {
             subjects = [];
           }
-          const qr_data_url = await QRCode.toDataURL(String(r.qr_token), { width: 160, margin: 1 });
+          const qr_data_url = await getCachedQrDataUrl(String(r.qr_token), 160);
           const { subjects_json: _omit, ...rest } = r;
           return { ...rest, subjects, qr_data_url };
         })
@@ -2718,6 +3129,64 @@ export function createApiRouter() {
       res.json({ ok: true });
     }
   );
+
+  // ==================== PRESENTATION & OUTPUT SCREENSHOTS DOWNLOAD ====================
+  router.get('/presentation/ppt', (_req, res) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'public/presentation/Visioncampus_Presentation.pptx'),
+      path.resolve(process.cwd(), 'dist/presentation/Visioncampus_Presentation.pptx'),
+    ];
+    const target = candidates.find((p) => fs.existsSync(p));
+    if (!target) {
+      res.status(404).json({ error: 'Presentation file not found' });
+      return;
+    }
+    const buf = fs.readFileSync(target);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    res.setHeader('Content-Disposition', 'attachment; filename="Visioncampus_Presentation.pptx"');
+    res.send(buf);
+  });
+
+  router.get('/presentation/screenshots-zip', async (_req, res) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'public/presentation/screenshots'),
+      path.resolve(process.cwd(), 'dist/presentation/screenshots'),
+    ];
+    const dir = candidates.find((p) => fs.existsSync(p));
+    if (!dir) {
+      res.status(404).json({ error: 'Output screenshots directory not found' });
+      return;
+    }
+    const zip = new JSZip();
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.png')).sort();
+    for (const file of files) {
+      zip.file(file, fs.readFileSync(path.join(dir, file)));
+    }
+    const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="Visioncampus_Output_Pictures.zip"');
+    res.send(zipBuf);
+  });
+
+  router.get('/export/edited-files.zip', async (_req, res) => {
+    const files = [
+      'src/database/db.ts',
+      'src/backend/apiRouter.ts',
+      'src/frontend/App.tsx',
+      'src/frontend/components/AdminModules.tsx',
+    ];
+    const zip = new JSZip();
+    for (const rel of files) {
+      const fullPath = path.resolve(process.cwd(), rel);
+      if (fs.existsSync(fullPath)) {
+        zip.file(rel, fs.readFileSync(fullPath));
+      }
+    }
+    const zipBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="Visioncampus_Edited_Files.zip"');
+    res.send(zipBuf);
+  });
 
   return router;
 }
