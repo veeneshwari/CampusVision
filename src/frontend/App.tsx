@@ -271,107 +271,73 @@ export default function App() {
   const [syllabusUnits, setSyllabusUnits] = useState<SyllabusUnit[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
-  const loadWorkspaceData = useCallback(async (currentUser: UserProfile) => {
+  const loadWorkspaceData = useCallback(async (_currentUser: UserProfile) => {
     setLoadingData(true);
     setLoadError(null);
     try {
-      const canHallTickets = ['super_admin', 'campus_admin', 'hod', 'faculty', 'student', 'security'].includes(currentUser.role);
-      const canAcademicServices = ['super_admin', 'campus_admin', 'hod', 'faculty', 'student'].includes(currentUser.role);
+      const data = await apiFetch<{
+        stats: typeof stats;
+        settings: AppSettings;
+        notifications: CampusNotification[];
+        users: UserProfile[];
+        departments: Department[];
+        latecomers: LatecomerRecord[];
+        classrooms: Classroom[];
+        bookings: HallBooking[];
+        gatePasses: GatePass[];
+        events: CampusEvent[];
+        registrations: EventRegistration[];
+        complaints: Complaint[];
+        canteenMenu: CanteenMenuItem[];
+        canteenOrders: CanteenOrder[];
+        feedbackEntries: FeedbackEntry[];
+        calendarDays: AcademicCalendarDay[];
+        hallTickets: HallTicket[];
+        libraryBooks: LibraryBook[];
+        libraryIssues: LibraryIssue[];
+        examResults: ExamResult[];
+        fees: FeeRecord[];
+        placement: {
+          drives: PlacementDrive[];
+          applications: PlacementApplication[];
+          tasks: TrainingTask[];
+          submissions: TrainingSubmission[];
+          questions: AptitudeQuestion[];
+          attempts: MockTestAttempt[];
+        };
+        syllabusUnits: SyllabusUnit[];
+        auditLogs: AuditLog[];
+      }>('/api/workspace/bootstrap');
 
-      const [
-        boot,
-        usersRes,
-        deptsRes,
-        lateRes,
-        roomsRes,
-        bookRes,
-        passRes,
-        evRes,
-        regRes,
-        compRes,
-        menuRes,
-        ordersRes,
-        feedbackRes,
-        calendarRes,
-        htRes,
-        libBooksRes,
-        libIssuesRes,
-        resultsRes,
-        feesRes,
-        placementRes,
-        syllabusRes,
-      ] = await Promise.all([
-        apiFetch<{
-          stats: typeof stats;
-          settings: AppSettings;
-          notifications: CampusNotification[];
-        }>('/api/dashboard/bootstrap'),
-        apiFetch<{ users: UserProfile[] }>('/api/users'),
-        apiFetch<{ departments: Department[] }>('/api/departments'),
-        apiFetch<{ latecomers: LatecomerRecord[] }>('/api/latecomers'),
-        apiFetch<{ classrooms: Classroom[] }>('/api/classrooms'),
-        apiFetch<{ bookings: HallBooking[] }>('/api/bookings'),
-        apiFetch<{ gatePasses: GatePass[] }>('/api/gate-passes'),
-        apiFetch<{ events: CampusEvent[] }>('/api/events'),
-        apiFetch<{ registrations: EventRegistration[] }>('/api/event-registrations'),
-        apiFetch<{ complaints: Complaint[] }>('/api/complaints'),
-        apiFetch<{ menu: CanteenMenuItem[] }>('/api/canteen/menu'),
-        apiFetch<{ orders: CanteenOrder[] }>('/api/canteen/orders'),
-        apiFetch<{ feedbackEntries: FeedbackEntry[] }>('/api/feedback'),
-        apiFetch<{ calendarDays: AcademicCalendarDay[] }>('/api/academic-calendar'),
-        canHallTickets ? apiFetch<{ hallTickets: HallTicket[] }>('/api/hall-tickets') : Promise.resolve({ hallTickets: [] }),
-        canAcademicServices ? apiFetch<{ books: LibraryBook[] }>('/api/library/books') : Promise.resolve({ books: [] }),
-        canAcademicServices ? apiFetch<{ issues: LibraryIssue[] }>('/api/library/issues') : Promise.resolve({ issues: [] }),
-        canAcademicServices ? apiFetch<{ examResults: ExamResult[] }>('/api/exam-results') : Promise.resolve({ examResults: [] }),
-        canAcademicServices ? apiFetch<{ fees: FeeRecord[] }>('/api/fees') : Promise.resolve({ fees: [] }),
-        canAcademicServices
-          ? apiFetch<{
-              drives: PlacementDrive[];
-              applications: PlacementApplication[];
-              tasks: TrainingTask[];
-              submissions: TrainingSubmission[];
-              questions: AptitudeQuestion[];
-              attempts: MockTestAttempt[];
-            }>('/api/placement/overview')
-          : Promise.resolve({ drives: [], applications: [], tasks: [], submissions: [], questions: [], attempts: [] }),
-        canAcademicServices ? apiFetch<{ syllabusUnits: SyllabusUnit[] }>('/api/syllabus') : Promise.resolve({ syllabusUnits: [] }),
-      ]);
-
-      setStats(boot.stats);
-      setSettings(boot.settings);
-      setNotifications(boot.notifications);
-      setUsersList(usersRes.users);
-      setDepartments(deptsRes.departments);
-      setLatecomers(lateRes.latecomers);
-      setClassrooms(roomsRes.classrooms);
-      setBookings(bookRes.bookings);
-      setGatePasses(passRes.gatePasses);
-      setEvents(evRes.events);
-      setRegistrations(regRes.registrations);
-      setComplaints(compRes.complaints);
-      setCanteenMenu(menuRes.menu);
-      setCanteenOrders(ordersRes.orders);
-      setFeedbackEntries(feedbackRes.feedbackEntries);
-      setCalendarDays(calendarRes.calendarDays);
-      setHallTickets(htRes.hallTickets);
-      setLibraryBooks(libBooksRes.books);
-      setLibraryIssues(libIssuesRes.issues);
-      setExamResults(resultsRes.examResults);
-      setFees(feesRes.fees);
-      setPlacementDrives(placementRes.drives);
-      setPlacementApplications(placementRes.applications);
-      setTrainingTasks(placementRes.tasks);
-      setTrainingSubmissions(placementRes.submissions);
-      setAptitudeQuestions(placementRes.questions);
-      setMockAttempts(placementRes.attempts);
-      setSyllabusUnits(syllabusRes.syllabusUnits);
-
-      if (['super_admin', 'campus_admin', 'hod'].includes(currentUser.role)) {
-        const auditRes = await apiFetch<{ logs: AuditLog[] }>('/api/audit-logs');
-        setAuditLogs(auditRes.logs);
-      } else {
-        setAuditLogs([]);
-      }
+      setStats(data.stats);
+      setSettings(data.settings);
+      setNotifications(data.notifications);
+      setUsersList(data.users);
+      setDepartments(data.departments);
+      setLatecomers(data.latecomers);
+      setClassrooms(data.classrooms);
+      setBookings(data.bookings);
+      setGatePasses(data.gatePasses);
+      setEvents(data.events);
+      setRegistrations(data.registrations);
+      setComplaints(data.complaints);
+      setCanteenMenu(data.canteenMenu);
+      setCanteenOrders(data.canteenOrders);
+      setFeedbackEntries(data.feedbackEntries);
+      setCalendarDays(data.calendarDays);
+      setHallTickets(data.hallTickets);
+      setLibraryBooks(data.libraryBooks);
+      setLibraryIssues(data.libraryIssues);
+      setExamResults(data.examResults);
+      setFees(data.fees);
+      setPlacementDrives(data.placement.drives);
+      setPlacementApplications(data.placement.applications);
+      setTrainingTasks(data.placement.tasks);
+      setTrainingSubmissions(data.placement.submissions);
+      setAptitudeQuestions(data.placement.questions);
+      setMockAttempts(data.placement.attempts);
+      setSyllabusUnits(data.syllabusUnits);
+      setAuditLogs(data.auditLogs);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to synchronize workspace data');
     } finally {
@@ -927,6 +893,7 @@ export default function App() {
               users={usersList}
               departments={departments}
               onRefresh={() => void loadWorkspaceData(user)}
+              onUsersChange={setUsersList}
             />
           )}
 
