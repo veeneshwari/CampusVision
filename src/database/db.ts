@@ -11,12 +11,19 @@ export const db = new DatabaseSync(DB_PATH);
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const derived = crypto.scryptSync(password, salt, 64, { N: 2048, r: 8, p: 1 }).toString('hex');
+  return `s2:${salt}:${derived}`;
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
   const parts = stored.split(':');
+  if (parts.length === 3 && parts[0] === 's2') {
+    const [, salt, keyHex] = parts;
+    const derived = crypto.scryptSync(password, salt, 64, { N: 2048, r: 8, p: 1 });
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derived.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derived, keyBuf);
+  }
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
   const derived = crypto.scryptSync(password, salt, 64);
@@ -440,8 +447,9 @@ export function initializeDatabase() {
   const userCountRow = db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number };
   if (userCountRow.c === 0) {
     seedInitialData();
+  } else {
+    syncPrimaryRoleCredentials();
   }
-  syncPrimaryRoleCredentials();
   seedCampusExtensionModules();
   retrainMLFromDatabase();
 }
