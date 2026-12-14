@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Building2, Download, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { Building2, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { ROLE_LABELS, type UserProfile, type UserRole } from '../../types/visioncampus.ts';
 
@@ -220,25 +220,6 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({ onAuthenticated, sessi
             <span>
               Account creation and role provisioning are managed exclusively by University Administration. Contact your department office or central admin desk for access.
             </span>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <a
-              href="/api/presentation/ppt"
-              download="Visioncampus_Presentation.pptx"
-              className="inline-flex items-center gap-1.5 font-semibold text-[#1E3A8A] hover:underline"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download Project PPT (.pptx)</span>
-            </a>
-            <a
-              href="/api/presentation/screenshots-zip"
-              download="Visioncampus_Output_Pictures.zip"
-              className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-[#1E3A8A] hover:underline"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Output Pictures (.zip)</span>
-            </a>
           </div>
         </div>
       </div>
