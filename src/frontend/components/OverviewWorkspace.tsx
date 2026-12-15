@@ -658,7 +658,7 @@ export const OverviewWorkspace: React.FC<OverviewProps> = ({
           )}
 
           {/* Active Operational Queues (Flat Divided Panel, No Nested Card Boxes) */}
-          {user.role !== 'security' && (
+          {!['security', 'maintenance', 'event_coordinator'].includes(user.role) && (
           <div className="bg-[#EFF6FF] border border-blue-200 rounded-xl shadow-[0_1px_3px_rgba(30,58,138,0.06)] overflow-hidden">
             <div className="px-5 py-4 border-b border-blue-200 flex items-center justify-between bg-blue-100/60">
               <h2 className="font-display text-sm font-semibold text-slate-900">
