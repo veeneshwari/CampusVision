@@ -4572,6 +4572,11 @@ export function createApiRouter() {
         return;
       }
 
+      if (status === 'In Progress' && req.user!.role !== 'maintenance') {
+        res.status(403).json({ error: 'Only Maintenance staff can start repair work on a complaint' });
+        return;
+      }
+
       let assignedName = existing.assigned_to_name as string | null;
       let assignedId = existing.assigned_to_id as number | null;
       if (assigned_to_id) {
