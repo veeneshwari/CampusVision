@@ -592,7 +592,7 @@ export const ComplaintModule: React.FC<ComplaintModuleProps> = ({
                               }
                             />
                           </label>
-                          {c.status !== 'In Progress' && (
+                          {currentUser.role === 'maintenance' && c.status !== 'In Progress' && (
                             <button
                               type="button"
                               onClick={() =>
